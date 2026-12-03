@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 
 from openjarvis.lumi_local import HOST, MODEL, context_length
+from openjarvis.lumi_reasoning import configure, fast_retry
 
 
 def _arguments(value: Any) -> dict:
@@ -54,6 +55,7 @@ def _payload(messages, tools, stream):
                         "temperature": 0.3}}
     if tools:
         body["tools"] = tools
+    configure(body, internal_budget=True)
     return body
 
 
@@ -78,38 +80,58 @@ def _allowed(tools):
 
 def chat(messages, tools=()):
     with httpx.Client(trust_env=False, timeout=httpx.Timeout(300, connect=5)) as client:
-        response = client.post(HOST + "/api/chat", json=_payload(messages, tools, False))
+        payload = _payload(messages, tools, False)
+        response = client.post(HOST + "/api/chat", json=payload)
         response.raise_for_status()
         data = response.json()
+        msg = data.get("message") or {}
+        if (payload["think"] and not data.get("error") and data.get("done_reason") == "length"
+                and not msg.get("content") and not msg.get("tool_calls")):
+            response = client.post(HOST + "/api/chat", json=fast_retry(payload, 1024))
+            response.raise_for_status()
+            data = response.json()
         if data.get("error"):
             raise RuntimeError(data["error"])
         msg = data["message"]
+        if data.get("done_reason") == "length" and msg.get("tool_calls"):
+            raise RuntimeError("Truncated tool call round")
+        if not msg.get("content") and not msg.get("tool_calls"):
+            raise RuntimeError("Local model returned no answer")
         return {"role": "assistant", "content": msg.get("content") or "",
                 "tool_calls": _calls(msg, _allowed(tools)) or None}
 
 
 def stream(messages, tools=()):
-    content, calls = [], []
-    done = False
+    payload = _payload(messages, tools, True)
     with httpx.Client(trust_env=False, timeout=httpx.Timeout(300, connect=5)) as client:
-        with client.stream("POST", HOST + "/api/chat", json=_payload(messages, tools, True)) as response:
-            response.raise_for_status()
-            for line in response.iter_lines():
-                if not line.strip():
-                    continue
-                data = json.loads(line)
-                if data.get("error"):
-                    raise RuntimeError(data["error"])
-                msg = data.get("message") or {}
-                calls.extend(_calls(msg, _allowed(tools)))
-                if msg.get("content"):
-                    content.append(msg["content"])
-                    yield msg["content"]
-                if data.get("done"):
-                    done = True
-                    if data.get("done_reason") == "length" and calls:
-                        raise RuntimeError("Truncated tool call round")
-                    break
-    if not done:
-        raise RuntimeError("Incomplete local Ollama stream")
-    return {"role": "assistant", "content": "".join(content), "tool_calls": calls or None}
+        for attempt in range(2):
+            content, calls = [], []
+            done = False
+            exhausted = False
+            with client.stream("POST", HOST + "/api/chat", json=payload) as response:
+                response.raise_for_status()
+                for line in response.iter_lines():
+                    if not line.strip():
+                        continue
+                    data = json.loads(line)
+                    if data.get("error"):
+                        raise RuntimeError(data["error"])
+                    msg = data.get("message") or {}
+                    calls.extend(_calls(msg, _allowed(tools)))
+                    if msg.get("content"):
+                        content.append(msg["content"])
+                        yield msg["content"]
+                    if data.get("done"):
+                        done = True
+                        exhausted = data.get("done_reason") == "length"
+                        if exhausted and calls:
+                            raise RuntimeError("Truncated tool call round")
+                        break
+            if not done:
+                raise RuntimeError("Incomplete local Ollama stream")
+            if exhausted and payload["think"] and not content and not calls and attempt == 0:
+                payload = fast_retry(payload, 1024)
+                continue
+            if not content and not calls:
+                raise RuntimeError("Local model returned no answer")
+            return {"role": "assistant", "content": "".join(content), "tool_calls": calls or None}

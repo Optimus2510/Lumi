@@ -294,6 +294,12 @@ class BaseAgent(ABC):
             if key in _ALLOWED_ENGINE_OPTION_KEYS
         }
         gen_kwargs.update(extra_kwargs)
+        # Only the locally configured orchestrator may expand its internal
+        # default budget; raw API callers retain their requested cap.
+        inner = getattr(self._engine, "_inner", self._engine)
+        if (getattr(inner, "engine_id", "") == "ollama"
+                and self.__class__.__name__ == "OrchestratorAgent"):
+            gen_kwargs["lumi_internal_budget"] = True
         result = self._engine.generate(
             messages,
             model=self._model,

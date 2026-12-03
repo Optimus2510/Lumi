@@ -11,6 +11,7 @@ from typing import Any, Dict, List
 import httpx
 
 from openjarvis.core.registry import EngineRegistry
+from openjarvis.lumi_reasoning import configure, fast_retry
 from openjarvis.core.types import Message
 from openjarvis.engine._base import (
     EngineConnectionError,
@@ -175,13 +176,6 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
                 kwargs=kwargs,
             ),
         }
-        # Disable extended thinking by default (Qwen3.5 etc.).
-        # When enabled, thinking tokens consume the entire budget and
-        # the visible content comes back empty.
-        if "think" not in kwargs:
-            payload["think"] = False
-        elif kwargs["think"] is not None:
-            payload["think"] = kwargs["think"]
         # Pass tools if provided
         tools = kwargs.get("tools")
         if tools:
@@ -196,13 +190,24 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
                 payload["format"] = "json"
             elif isinstance(response_format, dict):
                 payload["format"] = "json"
+        configure(payload, explicit=kwargs.get("think"),
+                  structured=response_format is not None,
+                  internal_budget=kwargs.get("lumi_internal_budget", False))
         try:
             resp = self._client.post("/api/chat", json=payload)
-            if resp.status_code == 400 and tools:
+            if resp.status_code == 400 and tools and not payload["think"]:
                 # Model may not support function calling -- retry without tools
                 payload.pop("tools", None)
                 resp = self._client.post("/api/chat", json=payload)
             resp.raise_for_status()
+            data = resp.json()
+            msg = data.get("message") or {}
+            if (payload["think"] and not data.get("error") and data.get("done_reason") == "length"
+                    and not msg.get("content") and not msg.get("tool_calls")):
+                retry_budget = max(1, max_tokens) if max_tokens > 0 else 1024
+                resp = self._client.post("/api/chat", json=fast_retry(payload, retry_budget))
+                resp.raise_for_status()
+                data = resp.json()
         except (httpx.ConnectError, httpx.TimeoutException) as exc:
             raise EngineConnectionError(
                 f"Ollama not reachable at {self._host}"
@@ -212,7 +217,13 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
             raise RuntimeError(
                 f"Ollama returned {exc.response.status_code}: {body}"
             ) from exc
-        data = resp.json()
+        if data.get("error"):
+            raise RuntimeError(data["error"])
+        msg = data.get("message") or {}
+        if data.get("done_reason") == "length" and msg.get("tool_calls"):
+            raise RuntimeError("Truncated tool call round")
+        if not msg.get("content") and not msg.get("tool_calls"):
+            raise RuntimeError("Local model returned no answer")
         # prompt_eval_count = tokens actually evaluated (KV-cache-aware).
         # estimate_prompt_tokens = full prompt size (for cost comparison).
         # We report both so downstream can use the right one:
@@ -235,7 +246,7 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
                 "total_tokens": prompt_tokens + completion_tokens,
             },
             "model": data.get("model", model),
-            "finish_reason": "stop",
+            "finish_reason": data.get("done_reason") or "stop",
         }
         # Extract timing from Ollama response (nanoseconds → seconds)
         result["ttft"] = data.get("prompt_eval_duration", 0) / 1e9
@@ -299,66 +310,11 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
                 kwargs=kwargs,
             ),
         }
-        # Mirror generate()'s default: disable extended thinking unless the
-        # caller opted in. Qwen3/etc. with thinking on can stall the visible
-        # stream for 60+ seconds before any tokens reach the client, which
-        # frontends interpret as a "Load failed" timeout.
-        if "think" not in kwargs:
-            payload["think"] = False
-        elif kwargs["think"] is not None:
-            payload["think"] = kwargs["think"]
-        try:
-            # ASYNC streaming: ``httpx.AsyncClient`` + ``aiter_lines`` never
-            # blocks the event loop between tokens (the previous SYNC
-            # ``self._client`` + ``iter_lines`` inside this ``async def`` blocked
-            # the single uvicorn worker on every inter-token wait, serializing all
-            # concurrent chats and letting one wedged read freeze the whole API).
-            # The shared client keeps pooled connections across turns.
-            client = self._get_async_client()
-            async with client.stream("POST", "/api/chat", json=payload) as resp:
-                # ``not is_success`` covers 3xx as well as 4xx/5xx and maps
-                # to ``EngineConnectionError`` (matching the OpenAI-compat
-                # path) instead of leaking a raw ``httpx.HTTPStatusError``.
-                # With redirects off (the default) an unexpected 3xx would
-                # otherwise fall through to ``aiter_lines`` and surface as a
-                # silent EMPTY stream rather than a clean engine error.
-                if not resp.is_success:
-                    # Read the (short) error body before touching ``.text``:
-                    # a streaming response is otherwise unread.
-                    await resp.aread()
-                    self._raise_stream_http_error(resp.status_code, resp.text)
-                async for line in resp.aiter_lines():
-                    if not line.strip():
-                        continue
-                    try:
-                        chunk = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    content = chunk.get("message", {}).get("content", "")
-                    if content:
-                        yield content
-                    if chunk.get("done", False):
-                        reported_prompt = chunk.get("prompt_eval_count", 0)
-                        est_prompt = estimate_prompt_tokens(messages)
-                        full_prompt = max(reported_prompt, est_prompt)
-                        evaluated = (
-                            reported_prompt if reported_prompt > 0 else full_prompt
-                        )
-                        comp = chunk.get("eval_count", 0)
-                        self._last_stream_usage = {
-                            "prompt_tokens": full_prompt,
-                            "prompt_tokens_evaluated": evaluated,
-                            "completion_tokens": comp,
-                            "total_tokens": full_prompt + comp,
-                        }
-                        break
-        except STREAM_TRANSPORT_ERRORS as exc:
-            # Transport failures (incl. a mid-stream server disconnect) map to a
-            # clean error; the set is kept narrow (see STREAM_TRANSPORT_ERRORS)
-            # so cancellation still propagates.
-            raise EngineConnectionError(
-                f"Ollama not reachable at {self._host}"
-            ) from exc
+        configure(payload, explicit=kwargs.get("think"),
+                  structured=kwargs.get("response_format") is not None)
+        async for chunk in self._reasoned_stream(payload, messages, max_tokens=max_tokens):
+            if chunk.content:
+                yield chunk.content
 
     async def stream_full(
         self,
@@ -400,19 +356,44 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
                 kwargs=kwargs,
             ),
         }
-        if "think" not in kwargs:
-            payload["think"] = False
-        elif kwargs["think"] is not None:
-            payload["think"] = kwargs["think"]
-
         tools = kwargs.get("tools")
         if tools:
             payload["tools"] = tools
-
-        async for chunk in self._run_stream(
-            payload, messages, retry_without_tools=bool(tools)
-        ):
+        configure(payload, explicit=kwargs.get("think"),
+                  structured=kwargs.get("response_format") is not None,
+                  internal_budget=kwargs.get("lumi_internal_budget", False))
+        async for chunk in self._reasoned_stream(payload, messages, max_tokens=max_tokens):
             yield chunk
+
+    async def _reasoned_stream(self, payload, messages, *, max_tokens):
+        """Retry only an exhausted, completely invisible reasoning round."""
+        for attempt in range(2):
+            seen_content = False
+            pending_calls = []
+            final = None
+            async for chunk in self._run_stream(
+                payload, messages,
+                retry_without_tools=bool(payload.get("tools")) and not payload["think"] and attempt == 0,
+            ):
+                if chunk.content:
+                    seen_content = True
+                    yield chunk
+                if chunk.tool_calls:
+                    pending_calls.append(chunk)
+                if chunk.finish_reason is not None:
+                    final = chunk
+            if final is None:
+                raise RuntimeError("Incomplete local Ollama stream")
+            if (attempt == 0 and payload["think"] and final.finish_reason == "length"
+                    and not seen_content and not pending_calls):
+                payload = fast_retry(payload, max_tokens if max_tokens > 0 else 1024)
+                continue
+            if not seen_content and not pending_calls:
+                raise RuntimeError("Local model returned no answer")
+            for chunk in pending_calls:
+                yield chunk
+            yield final
+            return
 
     async def _run_stream(
         self,
@@ -458,6 +439,8 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
                     except json.JSONDecodeError:
                         continue
 
+                    if chunk.get("error"):
+                        raise RuntimeError(chunk["error"])
                     message = chunk.get("message", {}) or {}
                     content = message.get("content", "")
                     raw_tool_calls = message.get("tool_calls") or []
@@ -516,6 +499,8 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
                             "completion_tokens": comp,
                             "total_tokens": full_prompt + comp,
                         }
+                        if finish_reason == "tool_calls" and chunk.get("done_reason") == "length":
+                            raise RuntimeError("Truncated tool call round")
                         if finish_reason is None:
                             finish_reason = chunk.get("done_reason") or "stop"
                         yield StreamChunk(
