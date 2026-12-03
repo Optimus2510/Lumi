@@ -706,6 +706,16 @@ def _handle_agent(
     # Last message is the input
     input_text = req.messages[-1].content if req.messages else ""
 
+    # Only the interactive Lumi frontend opts into tool selection. Other
+    # agent callers (including scheduled jobs) keep their existing behaviour.
+    from openjarvis.agents.orchestrator import OrchestratorAgent
+    from openjarvis.lumi_local import MODEL
+    run_kwargs = {"lumi_select_tools": True} if (
+        req.lumi_desktop_intent and not req.tools and model == MODEL
+        and req.messages and req.messages[-1].role == "user"
+        and type(agent) is OrchestratorAgent
+    ) else {}
+
     # Override agent model for this request if the caller specified one.
     # Locked for the full override-run-restore cycle (#759): only the
     # override/restore lines racing wouldn't be enough, since agent.run()
@@ -719,9 +729,9 @@ def _handle_agent(
                 from openjarvis.traces.collector import TraceCollector
 
                 collector = TraceCollector(agent, store=trace_store, bus=bus)
-                result = collector.run(input_text, context=ctx)
+                result = collector.run(input_text, context=ctx, **run_kwargs)
             else:
-                result = agent.run(input_text, context=ctx)
+                result = agent.run(input_text, context=ctx, **run_kwargs)
         finally:
             agent._model = original_model
 

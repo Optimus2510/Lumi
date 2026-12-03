@@ -32,6 +32,7 @@ from openjarvis.server.jarvis_safety import log_action, recent_actions, redact
 logger = logging.getLogger(__name__)
 
 from openjarvis.server import lumi_ollama
+from openjarvis.lumi_tool_selection import select_tools, validate_calls
 
 _YES = re.compile(
     r"^\s*(yes|yeah|yep|yup|ok(ay)?|sure|send( it| now)?|go ahead|confirm(ed)?|do it|"
@@ -296,7 +297,29 @@ def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
 
 
 def _chat_stream(messages: list[dict[str, Any]]):
-    return (yield from lumi_ollama.stream(messages, _tools()))
+    catalogue = _tools()
+    selection = select_tools(messages, catalogue)
+    if not selection.requires_tool:
+        return (yield from lumi_ollama.stream(messages, selection.tools))
+
+    # Do not publish a narrowed tool-dependent answer before knowing that it
+    # actually invoked a tool. Retry with the full catalogue only if there was
+    # no tool call and nothing has been executed or displayed.
+    gen = lumi_ollama.stream(messages, selection.tools)
+    buffered = []
+    while True:
+        try:
+            buffered.append(next(gen))
+        except StopIteration as stop:
+            msg = stop.value or {}
+            break
+    calls = msg.get("tool_calls") or []
+    validate_calls(calls, selection)
+    if not calls:
+        logger.info("Lumi tool selection: full catalogue retry (no tool call)")
+        return (yield from lumi_ollama.stream(messages, catalogue))
+    yield from buffered
+    return msg
 
 
 def _run_tool(conv: str, name: str, args: dict[str, Any], said: str = "") -> str:

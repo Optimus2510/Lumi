@@ -23,6 +23,7 @@ from openjarvis.core.events import EventBus
 from openjarvis.core.registry import AgentRegistry
 from openjarvis.core.types import Message, Role, ToolCall, ToolResult
 from openjarvis.engine._stubs import InferenceEngine
+from openjarvis.lumi_tool_selection import Selection, select_tools, validate_calls
 from openjarvis.tools._stubs import BaseTool
 
 logger = logging.getLogger(__name__)
@@ -441,14 +442,28 @@ class OrchestratorAgent(ToolUsingAgent):
             if self._loop_guard:
                 messages = self._loop_guard.compress_context(messages)
 
-            # Build generate kwargs
+            # Narrow only the initial interactive desktop round. Scheduled
+            # agents, explicit API tool definitions and later rounds are unchanged.
+            selection = Selection(tuple(openai_tools))
+            if _turn == 0 and kwargs.get("lumi_select_tools") is True:
+                selection = select_tools(messages, openai_tools)
             gen_kwargs: dict[str, Any] = {}
-            if openai_tools:
-                gen_kwargs["tools"] = openai_tools
+            if selection.tools:
+                gen_kwargs["tools"] = list(selection.tools)
 
             result = self._generate(messages, **gen_kwargs)
+            validate_calls(result.get("tool_calls") or [], selection, native=True)
 
-            # Accumulate token usage
+            # A tool-dependent request that produced only prose gets one
+            # full-catalogue retry before any side effects or visible output.
+            if selection.requires_tool and not result.get("tool_calls"):
+                usage = result.get("usage", {})
+                total_prompt_tokens += usage.get("prompt_tokens", 0)
+                total_completion_tokens += usage.get("completion_tokens", 0)
+                logger.info("Lumi tool selection: full catalogue retry (no tool call)")
+                result = self._generate(messages, tools=openai_tools)
+
+            # Accumulate token usage (including the retry if there was one).
             usage = result.get("usage", {})
             total_prompt_tokens += usage.get("prompt_tokens", 0)
             total_completion_tokens += usage.get("completion_tokens", 0)
