@@ -104,6 +104,7 @@ export function Sidebar() {
             >
               <PanelLeftClose size={18} />
             </button>
+            <div className="flex items-center gap-2" aria-label="Lumi"><img src="/pwa-192x192.png" alt="" className="w-7 h-7 rounded-lg" /><span className="text-sm font-semibold">Lumi</span></div>
             <div className="flex items-center gap-1">
               <button
                 onClick={() => updateSettings({ theme: nextTheme })}

@@ -1,3 +1,4 @@
+![Lumi](assets/lumi/banner.png)
 # Lumi
 
 **Personal intelligence. Entirely yours.**

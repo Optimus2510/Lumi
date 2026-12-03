@@ -785,7 +785,7 @@ def serve(
     )
 
     console.print(
-        f"[green]Starting Ultron API server[/green]\n"
+        f"[green]Starting Lumi API server[/green]\n"
         f"  Engine: [cyan]{engine_name}[/cyan]\n"
         f"  Model:  [cyan]{model_name}[/cyan]\n"
         f"  Agent:  [cyan]{agent_key or 'none'}[/cyan]\n"

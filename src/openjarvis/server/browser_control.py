@@ -27,14 +27,14 @@ TOOLS = [
     {"type": "function", "function": {
         "name": "browser_open",
         "description": (
-            "Open a URL in Ultron's own visible Edge window. Use this whenever the user says 'your browser' or "
-            "'Ultron browser' (or 'Jarvis browser'), or when you'll read, click, type or press keys (F12) on the site afterwards. "
+            "Open a URL in Lumi's own visible Edge window. Use this whenever the user says 'your browser' or "
+            "'Lumi browser' (or 'Ultron browser' or 'Jarvis browser'), or when you'll read, click, type or press keys (F12) on the site afterwards. "
             "The user signs in to sites there once, by hand."
         ),
         "parameters": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}}},
     {"type": "function", "function": {
         "name": "browser_read",
-        "description": "Read the current page in Ultron's browser: title, URL, visible text and the clickable buttons/links.",
+        "description": "Read the current page in Lumi's browser: title, URL, visible text and the clickable buttons/links.",
         "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {
         "name": "browser_click",
@@ -232,7 +232,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         if urlparse(url).scheme not in ("http", "https") or not host:
             return "That isn't a web address I can open."
         if not _named_by_user(host, said):
-            return {"confirm": f"I'd like to open {host} in the Ultron browser. Say yes to open it, or cancel.",
+            return {"confirm": f"I'd like to open {host} in the Lumi browser. Say yes to open it, or cancel.",
                     "action": "browser_goto", "args": {"url": url}}
         return execute("browser_goto", {"url": url})
 
@@ -255,7 +255,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         if not target:
             return "What should I click?"
         if _RISKY_CLICK.search(target):
-            return {"confirm": f"I'm about to click “{target}” in the Ultron browser. That may buy, send, submit or "
+            return {"confirm": f"I'm about to click “{target}” in the Lumi browser. That may buy, send, submit or "
                                "change something. Say yes to click it, or cancel.",
                     "action": "browser_click", "args": {"text": target}}
         return execute("browser_click", {"text": target})
@@ -263,7 +263,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
     if name == "browser_type":
         field, text = str(args.get("field", "")).strip()[:100], str(args.get("text", ""))[:2000]
         if re.search(r"pass(word|code)|\bpin\b|otp|cvv|card number", field, re.I):
-            return "I don't type passwords, PINs, codes or card numbers. Please type that yourself in the Ultron browser."
+            return "I don't type passwords, PINs, codes or card numbers. Please type that yourself in the Lumi browser."
 
         def type_(w: _Worker) -> str:
             page = w._page()
@@ -277,7 +277,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             if loc is None:
                 return f"I couldn't find a field called {field} on this page."
             if (loc.get_attribute("type") or "").lower() == "password" or re.search(r"pass(word|code)|\bpin\b|otp|cvv", field, re.I):
-                return "I don't type passwords, PINs or codes. Please type that one yourself in the Ultron browser."
+                return "I don't type passwords, PINs or codes. Please type that one yourself in the Lumi browser."
             loc.fill(text)
             if args.get("press_enter"):
                 loc.press("Enter")
@@ -306,7 +306,7 @@ def execute(action: str, args: dict[str, Any]) -> str:
             page = w._page()
             page.goto(args["url"], wait_until="domcontentloaded", timeout=30000)
             page.bring_to_front()
-            return f"Opened {page.title() or urlparse(args['url']).hostname} in the Ultron browser."
+            return f"Opened {page.title() or urlparse(args['url']).hostname} in the Lumi browser."
         return _w().call(go)
 
     if action == "browser_click":
@@ -331,14 +331,14 @@ def execute(action: str, args: dict[str, Any]) -> str:
         # second would close DevTools again. Ignore repeats within 3 s.
         global _last_f12
         if time.monotonic() - _last_f12 < 3:
-            return "Developer tools are already open in the Ultron browser."
+            return "Developer tools are already open in the Lumi browser."
         _last_f12 = time.monotonic()
         _w().call(lambda w: w._page().bring_to_front())
         hwnd = _jarvis_edge_hwnd()
         if hwnd and desktop_control.focus(hwnd):
             desktop_control.press("f12")
             _confirm_f12_prompt()
-            return "Pressed F12: developer tools toggled in the Ultron browser."
+            return "Pressed F12: developer tools toggled in the Lumi browser."
         # Rare: Windows refused focus, so relaunch with DevTools on instead.
 
         # Fallback: relaunch the Jarvis browser with DevTools on (same logins).
@@ -347,7 +347,7 @@ def execute(action: str, args: dict[str, Any]) -> str:
             page = w._page(devtools=True)
             if url and url != "about:blank":
                 page.goto(url, wait_until="domcontentloaded", timeout=30000)
-            return "Developer tools are open in the Ultron browser."
+            return "Developer tools are open in the Lumi browser."
         return _w().call(dev, timeout=90)
 
     return f"Unknown browser action {action}"

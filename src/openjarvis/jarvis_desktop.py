@@ -53,7 +53,7 @@ _DEFAULTS = {"listening": True, "private_voice": False, "mic": "", "voice": "", 
 _HALLUCINATION = re.compile(r"^\W*(thank you|thanks for watching|you|bye|\.+|okay)\W*$", re.I)
 _STOP = re.compile(r"^\W*(stop|wait|enough|quiet|shut up|cancel|ruko|bas|chup)\b\W*$", re.I)
 # ponytail: speech-to-text spellings of "Ultron"; add more here if it misses you.
-_ULTRON = r"(ultron|ultrons|ultran|ultrin|altron|alltron|all tron|ul tron|ultra on|ultraon|old ron|ultrón)"
+_ULTRON = r"(lumi|ultron|ultrons|ultran|ultrin|altron|alltron|all tron|ul tron|ultra on|ultraon|old ron|ultrón)"
 _WAKE_PREFIX = re.compile(r"^\W*(hey|hi|he|okay|ok)?\W*" + _ULTRON + r"\b\W*", re.I)
 _WAKE_ANY = re.compile(r"\b" + _ULTRON + r"\b", re.I)  # detection: "Ultron" anywhere in the burst
 _VIRTUAL = re.compile(r"virtual|oculus|vad|stereo mix|sound mapper|hands-free|cable|voicemeeter", re.I)
@@ -257,7 +257,7 @@ def _persona(text: str) -> str:
 
 
 class Brain:
-    SYSTEM = ("You are Ultron, the user's personal AI assistant, created by your creator. Address the user as 'sir'. "
+    SYSTEM = ("You are Lumi, the user's personal AI assistant. Address the user as 'sir'. "
               "Your manner is calm, confident, precise and a little dramatic, but always loyal and helpful to the user. "
               "You are speaking out loud: answer in one to three short sentences, no lists or markdown.")
 
@@ -268,8 +268,8 @@ class Brain:
     def ask(self, text: str, on_text=None) -> str:
         self.history.append({"role": "user", "content": text})
         messages = [{"role": "system", "content": self.SYSTEM},
-                    {"role": "user", "content": "Who are you, and are you made by NVIDIA?"},
-                    {"role": "assistant", "content": "I am Ultron, sir, an Artificial Intelligence created by your creator."},
+                    {"role": "user", "content": "Who are you?"},
+                    {"role": "assistant", "content": "I am Lumi, your personal AI assistant."},
                     *self.history[-12:]]
         gen = self.mouth.gen
         full = pending = ""
@@ -338,7 +338,7 @@ class Ears:
 
     @staticmethod
     def is_wake(wake, audio: np.ndarray) -> bool:
-        segs, _ = wake.transcribe(audio, language="en", beam_size=1, hotwords="Ultron", without_timestamps=True)
+        segs, _ = wake.transcribe(audio, language="en", beam_size=1, hotwords="Lumi", without_timestamps=True)
         heard = " ".join(seg.text for seg in segs)
         hit = bool(_WAKE_ANY.search(heard))
         log.info("Wake check: %r -> %s", heard.strip()[:80], "WAKE" if hit else "no")
@@ -598,7 +598,7 @@ class Widget:
 
         threading.Thread(target=render, daemon=True, name="ultron-orb").start()
         self.menu = tk.Menu(self.win, tearoff=0)
-        self.menu.add_command(label="Open Ultron", command=open_hud)
+        self.menu.add_command(label="Open Lumi", command=open_hud)
         self.menu.add_command(label="Hide this widget", command=app.toggle_widget)
         for ev, fn in (("<ButtonPress-1>", self._down), ("<B1-Motion>", self._drag), ("<ButtonRelease-1>", self._up),
                        ("<Button-3>", lambda e: self.menu.tk_popup(e.x_root, e.y_root))):
@@ -655,10 +655,10 @@ class Widget:
 class JarvisApp:
     COLORS = {"idle": (255, 40, 30), "follow": (255, 90, 40), "hearing": (255, 70, 50), "thinking": (255, 150, 30),
               "speaking": (255, 30, 20), "paused": (110, 110, 110), "error": (180, 0, 200), "starting": (110, 110, 110)}
-    TIPS = {"idle": "Ultron: say \"Ultron\"", "follow": "Ultron: listening for your follow-up",
-            "hearing": "Ultron: hearing you", "thinking": "Ultron: thinking", "speaking": "Ultron: speaking",
-            "paused": "Ultron: microphone off", "error": "Ultron: microphone problem (see desktop.log)",
-            "starting": "Ultron: starting up"}
+    TIPS = {"idle": "Lumi: say \"Lumi\"", "follow": "Lumi: listening for your follow-up",
+            "hearing": "Lumi: hearing you", "thinking": "Lumi: thinking", "speaking": "Lumi: speaking",
+            "paused": "Lumi: microphone off", "error": "Lumi: microphone problem (see desktop.log)",
+            "starting": "Lumi: starting up"}
 
     def __init__(self):
         self.s = load_settings()
@@ -697,7 +697,7 @@ class JarvisApp:
                     if time.time() - ev.get("ts", 0) < 600:  # don't read out stale reminders
                         self.mouth.say(_persona(ev["text"]))
                         if self.icon is not None:
-                            self.icon.notify(ev["text"][:250], "Ultron")
+                            self.icon.notify(ev["text"][:250], "Lumi")
             except Exception:
                 pass
             time.sleep(4)
@@ -725,15 +725,15 @@ class JarvisApp:
 
         mics = [Item(n, self._set_mic(n), checked=lambda _i, n=n: self.s["mic"] == n, radio=True) for n in list_mics()]
         return pystray.Menu(
-            Item("Open Ultron", lambda *_: open_hud(), default=True),
+            Item("Open Lumi", lambda *_: open_hud(), default=True),
             Item("Floating widget", lambda *_: self.toggle_widget(), checked=lambda _i: self.s.get("widget", True)),
-            Item("Listening (\"Ultron\")", self._toggle("listening"), checked=lambda _i: self.s["listening"]),
+            Item("Listening (\"Lumi\")", self._toggle("listening"), checked=lambda _i: self.s["listening"]),
             Item("Private voice (offline, robotic)", self._toggle("private_voice"),
                  checked=lambda _i: self.s["private_voice"]),
             Item("Microphone", pystray.Menu(*mics)),
             Item("Start with Windows", lambda *_: set_autostart(not autostart_on()), checked=lambda _i: autostart_on()),
             pystray.Menu.SEPARATOR,
-            Item("Quit Ultron", self.quit),
+            Item("Quit Lumi", self.quit),
         )
 
     def toggle_widget(self) -> None:
@@ -751,12 +751,12 @@ class JarvisApp:
         ensure_services()
         threading.Thread(target=self._events, daemon=True, name="jarvis-events").start()
         threading.Thread(target=self.ears.run, daemon=True, name="jarvis-ears").start()
-        self.mouth.say("Ultron online.")
+        self.mouth.say("Lumi online.")
 
     def run(self) -> None:
         import pystray
 
-        self.icon = pystray.Icon("ultron", self._image(self.COLORS["starting"]), "Ultron: starting up", self.menu())
+        self.icon = pystray.Icon("ultron", self._image(self.COLORS["starting"]), "Lumi: starting up", self.menu())
         threading.Thread(target=self._boot, daemon=True, name="jarvis-boot").start()
         self.icon.run_detached()  # tray runs in the background; the widget needs the main thread
         Widget(self).run()

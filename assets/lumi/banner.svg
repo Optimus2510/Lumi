@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="480" viewBox="0 0 1600 480"><defs>
+<linearGradient id="ring" x1="0%" y1="0%" x2="100%" y2="100%"><stop stop-color="#FFFFFF"/><stop offset=".27" stop-color="#B9D7F5"/><stop offset=".49" stop-color="#6B8DAE"/><stop offset=".70" stop-color="#E7F4FF"/><stop offset="1" stop-color="#9697C6"/></linearGradient>
+<linearGradient id="star" x1="0%" y1="0%" x2="100%" y2="100%"><stop stop-color="#FFFFFF"/><stop offset=".55" stop-color="#E8F4FF"/><stop offset="1" stop-color="#A9C2E6"/></linearGradient>
+<radialGradient id="core"><stop stop-color="#597BA5" stop-opacity=".6"/><stop offset="1" stop-color="#17283E" stop-opacity=".95"/></radialGradient>
+<linearGradient id="tile" x2="1" y2="1"><stop stop-color="#22364F"/><stop offset="1" stop-color="#101725"/></linearGradient>
+<linearGradient id="bg" x2="1" y2="1"><stop stop-color="#0D1422"/><stop offset=".6" stop-color="#1B2C45"/><stop offset="1" stop-color="#233955"/></linearGradient>
+<linearGradient id="ribbon" x1="0" y1="1" x2="1" y2="0"><stop stop-color="#A7C7ED" stop-opacity="0"/><stop offset=".65" stop-color="#A7C7ED" stop-opacity=".15"/><stop offset="1" stop-color="#E4EFFF" stop-opacity=".6"/></linearGradient>
+</defs><rect width="1600" height="480" fill="url(#bg)"/>
+    <path d="M0 436.8 C560.0 460.79999999999995 880.0000000000001 254.4 1152.0 211.2 S1472.0 57.599999999999994 1600 0 L1600 110.4 C1440.0 153.6 1472.0 326.40000000000003 1104.0 374.40000000000003 S463.99999999999994 552.0 0 480Z" fill="url(#ribbon)"/>
+    <path d="M832.0 480 Q1248.0 384.0 1600 158.4" stroke="#D1E7FF" stroke-opacity=".3" stroke-width="1.5" fill="none"/>
+    <path d="M0 105.6 Q240.0 38.4 672.0 0" stroke="#BBD4F1" stroke-opacity=".14" stroke-width="1.5" fill="none"/>
+    <g transform="translate(160 103.20000000000002) scale(1.0687499999999999)"><g>
+<circle cx="128" cy="128" r="100" fill="#101C2D" stroke="#D4E9FF" stroke-opacity=".35" stroke-width="1.3"/>
+<circle cx="128" cy="128" r="93" fill="url(#core)" stroke="url(#ring)" stroke-width="15"/>
+<circle cx="128" cy="128" r="84" fill="none" stroke="#E7F3FF" stroke-opacity=".45" stroke-width="1.5"/>
+<path d="M 44 104 A 87 87 0 0 1 139 42" fill="none" stroke="#FFFFFF" stroke-opacity=".9" stroke-width="3.5" stroke-linecap="round"/>
+<path d="M128 69 C137 109 147 119 187 128 C147 137 137 147 128 187 C119 147 109 137 69 128 C109 119 119 109 128 69Z" fill="url(#star)"/>
+</g></g>
+    <text x="505.59999999999997" y="230.39999999999998" font-family="DejaVu Sans, sans-serif" font-size="115.19999999999999" font-weight="bold" fill="#F5F8FF">Lumi</text>
+    <text x="508.59999999999997" y="302.4" font-family="DejaVu Sans, sans-serif" font-size="32.160000000000004" fill="#D9E9FA">Personal intelligence. Entirely yours.</text>
+    <text x="508.59999999999997" y="355.2" font-family="DejaVu Sans, sans-serif" font-size="16.8" letter-spacing="3" fill="#A9C3E0">LOCAL AI  /  WINDOWS</text></svg>
