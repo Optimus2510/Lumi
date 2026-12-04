@@ -435,8 +435,11 @@ class OrchestratorAgent(ToolUsingAgent):
         turns = 0
         total_prompt_tokens = 0
         total_completion_tokens = 0
+        check_cancelled = kwargs.get("lumi_check_cancelled") or (lambda: None)
+        on_delta = kwargs.get("lumi_on_delta")
 
         for _turn in range(self._max_turns):
+            check_cancelled()
             turns += 1
 
             if self._loop_guard:
@@ -451,7 +454,13 @@ class OrchestratorAgent(ToolUsingAgent):
             if selection.tools:
                 gen_kwargs["tools"] = list(selection.tools)
 
+            # Only an answer-only round can be emitted before its final tool
+            # status is known. Tool-dependent retries remain fully buffered.
+            if on_delta is not None and not selection.tools and not selection.requires_tool:
+                gen_kwargs["lumi_on_delta"] = on_delta
+                gen_kwargs["lumi_check_cancelled"] = check_cancelled
             result = self._generate(messages, **gen_kwargs)
+            check_cancelled()
             validate_calls(result.get("tool_calls") or [], selection, native=True)
 
             # A tool-dependent request that produced only prose gets one
@@ -461,7 +470,9 @@ class OrchestratorAgent(ToolUsingAgent):
                 total_prompt_tokens += usage.get("prompt_tokens", 0)
                 total_completion_tokens += usage.get("completion_tokens", 0)
                 logger.info("Lumi tool selection: full catalogue retry (no tool call)")
+                check_cancelled()
                 result = self._generate(messages, tools=openai_tools)
+                check_cancelled()
 
             # Accumulate token usage (including the retry if there was one).
             usage = result.get("usage", {})
@@ -473,7 +484,8 @@ class OrchestratorAgent(ToolUsingAgent):
 
             # No tool calls -> check continuation, then final answer
             if not raw_tool_calls:
-                content = self._check_continuation(result, messages)
+                content = self._check_continuation(result, messages, check_cancelled=check_cancelled)
+                check_cancelled()
                 content = self._strip_think_tags(content)
                 self._emit_turn_end(turns=turns, content_length=len(content))
                 return AgentResult(
@@ -521,6 +533,7 @@ class OrchestratorAgent(ToolUsingAgent):
                         results_map[id(tc)] = (tc, denial)
 
                 def _exec_tool(tc: ToolCall) -> tuple:
+                    check_cancelled()
                     if self._loop_guard:
                         verdict = self._loop_guard.check_call(
                             tc.name,
@@ -532,6 +545,7 @@ class OrchestratorAgent(ToolUsingAgent):
                                 content=f"Loop guard: {verdict.reason}",
                                 success=False,
                             )
+                    check_cancelled()
                     return tc, self._executor.execute(tc)
 
                 if approved_calls:
@@ -560,6 +574,7 @@ class OrchestratorAgent(ToolUsingAgent):
             else:
                 # Sequential execution
                 for tc in tool_calls:
+                    check_cancelled()
                     # Governance hook check before execution
                     denial = self._check_tool_allowed(tc)
                     if denial is not None:
@@ -597,6 +612,7 @@ class OrchestratorAgent(ToolUsingAgent):
                             )
                             continue
 
+                    check_cancelled()
                     tool_result = self._executor.execute(tc)
                     all_tool_results.append(tool_result)
 

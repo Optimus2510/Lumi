@@ -193,30 +193,19 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
         configure(payload, explicit=kwargs.get("think"),
                   structured=response_format is not None,
                   internal_budget=kwargs.get("lumi_internal_budget", False))
+        on_delta = kwargs.get("lumi_on_delta")
+        check_cancelled = kwargs.get("lumi_check_cancelled") or (lambda: None)
+        check_cancelled()
         try:
-            resp = self._client.post("/api/chat", json=payload)
-            if resp.status_code == 400 and tools and not payload["think"]:
-                # Model may not support function calling -- retry without tools
-                payload.pop("tools", None)
-                resp = self._client.post("/api/chat", json=payload)
-            resp.raise_for_status()
-            data = resp.json()
-            msg = data.get("message") or {}
-            if (payload["think"] and not data.get("error") and data.get("done_reason") == "length"
-                    and not msg.get("content") and not msg.get("tool_calls")):
-                retry_budget = max(1, max_tokens) if max_tokens > 0 else 1024
-                resp = self._client.post("/api/chat", json=fast_retry(payload, retry_budget))
-                resp.raise_for_status()
-                data = resp.json()
+            if on_delta is not None and not tools and not payload["think"] and response_format is None:
+                data = self._generate_visible_stream(payload, on_delta, check_cancelled)
+            else:
+                data = self._generate_buffered(payload, tools, max_tokens)
         except (httpx.ConnectError, httpx.TimeoutException) as exc:
-            raise EngineConnectionError(
-                f"Ollama not reachable at {self._host}"
-            ) from exc
+            raise EngineConnectionError(f"Ollama not reachable at {self._host}") from exc
         except httpx.HTTPStatusError as exc:
-            body = exc.response.text[:500] if exc.response else ""
-            raise RuntimeError(
-                f"Ollama returned {exc.response.status_code}: {body}"
-            ) from exc
+            raise RuntimeError(f"Ollama returned {exc.response.status_code}") from exc
+        check_cancelled()
         if data.get("error"):
             raise RuntimeError(data["error"])
         msg = data.get("message") or {}
@@ -224,6 +213,58 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
             raise RuntimeError("Truncated tool call round")
         if not msg.get("content") and not msg.get("tool_calls"):
             raise RuntimeError("Local model returned no answer")
+        return self._generation_result(data, messages, model)
+
+    def _generate_visible_stream(self, payload, on_delta, check_cancelled):
+        from openjarvis.lumi_streaming import VisibleText
+
+        visible = VisibleText()
+        content = []
+        # Keep leading/trailing whitespace consistent with agent final text.
+        pending = ""
+        with self._client.stream("POST", "/api/chat", json={**payload, "stream": True}) as resp:
+            resp.raise_for_status()
+            for line in resp.iter_lines():
+                check_cancelled()
+                if not line.strip():
+                    continue
+                data = json.loads(line)
+                if data.get("error"):
+                    raise RuntimeError(data["error"])
+                msg = data.get("message") or {}
+                if msg.get("tool_calls"):
+                    raise RuntimeError("Unexpected tool call in answer-only stream; no action executed")
+                delta = visible.feed(msg.get("content") or "", final=bool(data.get("done")))
+                pending += delta
+                if not content:
+                    pending = pending.lstrip()
+                send = pending.rstrip()
+                pending = pending[len(send):]
+                if send:
+                    on_delta(send)
+                    content.append(send)
+                if data.get("done"):
+                    return {**data, "message": {"content": "".join(content)}}
+        raise RuntimeError("Incomplete local Ollama stream")
+
+    def _generate_buffered(self, payload, tools, max_tokens):
+        resp = self._client.post("/api/chat", json=payload)
+        if resp.status_code == 400 and tools and not payload["think"]:
+            # Preserve existing engine compatibility behavior.
+            payload.pop("tools", None)
+            resp = self._client.post("/api/chat", json=payload)
+        resp.raise_for_status()
+        data = resp.json()
+        msg = data.get("message") or {}
+        if (payload["think"] and not data.get("error") and data.get("done_reason") == "length"
+                and not msg.get("content") and not msg.get("tool_calls")):
+            retry_budget = max(1, max_tokens) if max_tokens > 0 else 1024
+            resp = self._client.post("/api/chat", json=fast_retry(payload, retry_budget))
+            resp.raise_for_status()
+            data = resp.json()
+        return data
+
+    def _generation_result(self, data, messages, model):
         # prompt_eval_count = tokens actually evaluated (KV-cache-aware).
         # estimate_prompt_tokens = full prompt size (for cost comparison).
         # We report both so downstream can use the right one:

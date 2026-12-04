@@ -349,6 +349,7 @@ class BaseAgent(ABC):
         messages: list,
         *,
         max_continuations: int = 2,
+        check_cancelled=None,
     ) -> str:
         """Re-prompt on ``finish_reason == "length"`` to get complete output.
 
@@ -359,6 +360,8 @@ class BaseAgent(ABC):
         finish_reason = result.get("finish_reason", "")
 
         for _ in range(max_continuations):
+            if check_cancelled is not None:
+                check_cancelled()
             if finish_reason != "length":
                 break
             # Append what we have so far and ask the model to continue
@@ -372,6 +375,8 @@ class BaseAgent(ABC):
                 ),
             )
             cont = self._generate(messages)
+            if check_cancelled is not None:
+                check_cancelled()
             continuation = cont.get("content", "")
             content += continuation
             finish_reason = cont.get("finish_reason", "")

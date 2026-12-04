@@ -429,7 +429,7 @@ export function JarvisPage() {
       sourceRef.current = src;
       src.start();
     });
-    sourceRef.current = null;
+    if (runId === runIdRef.current) sourceRef.current = null;
   }, []);
 
   const interrupt = useCallback(() => {
@@ -449,6 +449,8 @@ export function JarvisPage() {
   // ------------------------------------------------------------- conversation
   const respond = useCallback(
     async (text: string) => {
+      // A new request supersedes the previous one, including its network read.
+      abortRef.current?.abort();
       const runId = ++runIdRef.current;
       const abort = new AbortController();
       abortRef.current = abort;
@@ -458,29 +460,26 @@ export function JarvisPage() {
       say({ role: 'user', text });
 
       historyRef.current.push({ role: 'user', content: text });
-      // A worked example pins the persona harder than the system prompt alone:
-      // Nemotron otherwise falls back to "I'm a model trained by NVIDIA".
-      const persona = [
-        { role: 'user', content: 'Who are you?' },
-        { role: 'assistant', content: `I am Lumi, your personal AI assistant.` },
-      ];
-      const messages = [{ role: 'system', content: systemPrompt(s) }, ...persona, ...historyRef.current.slice(-HISTORY_LIMIT)];
+      // The system prompt already grounds Lumi's identity. Fabricated prior
+      // turns made every new conversation look like a follow-up to the selector.
+      const messages = [{ role: 'system', content: systemPrompt(s) }, ...historyRef.current.slice(-HISTORY_LIMIT)];
 
       // Sentences are voiced as soon as they complete, in order, so speech
       // starts long before the whole reply has been generated.
       let playing: Promise<void> = Promise.resolve();
       const speak = (sentence: string) => {
         const clean = cleanForSpeech(sentence, s.creator);
-        if (!/[a-z0-9]/i.test(clean)) return;
-        const audio = (s.engine === 'kokoro'
-          ? synthesizeSpeech(clean, { voiceId: s.kokoroVoice, speed: s.rate, signal: abort.signal })
-          : ultronSpeech(clean, s.kokoroVoice, s.rate, abort.signal)).catch((error) => {
-            if (runId === runIdRef.current) say({ role: 'system', text: `Local voice failed: ${error.message}` });
-            return null;
-          });
+        if (!/[\p{L}\p{N}]/u.test(clean) || abort.signal.aborted) return;
+        // Queue synthesis as well as playback: don't flood the CPU with
+        // simultaneous sentence jobs, and skip all queued work on interruption.
         playing = playing.then(async () => {
-          if (runId !== runIdRef.current) return;
-          const blob = await audio;
+          if (runId !== runIdRef.current || abort.signal.aborted) return;
+          const blob = await (s.engine === 'kokoro'
+            ? synthesizeSpeech(clean, { voiceId: s.kokoroVoice, speed: s.rate, signal: abort.signal })
+            : ultronSpeech(clean, s.kokoroVoice, s.rate, abort.signal)).catch((error) => {
+              if (runId === runIdRef.current && !abort.signal.aborted) say({ role: 'system', text: `Local voice failed: ${error.message}` });
+              return null;
+            });
           if (runId !== runIdRef.current || !blob) return;
           if (phaseRef.current !== 'speaking') {
             setStats((st) => ({ ...st, firstWord: performance.now() - t0 }));
@@ -498,6 +497,7 @@ export function JarvisPage() {
       say({ role: 'jarvis', text: '' });
       // Show and voice text as it arrives, one finished sentence at a time.
       const feed = (delta: string) => {
+        if (runId !== runIdRef.current || abort.signal.aborted) return;
         full += delta;
         pending += delta;
         const shown = cleanForSpeech(full, s.creator);
@@ -521,17 +521,23 @@ export function JarvisPage() {
         setStats((st) => ({ ...st, served: `Local · ${LOCAL_MODEL}` }));
         const reader = r.body.getReader();
         const dec = new TextDecoder();
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          feed(dec.decode(value, { stream: true }));
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done || runId !== runIdRef.current || abort.signal.aborted) break;
+            feed(dec.decode(value, { stream: true }));
+          }
+          const tail = dec.decode();
+          if (tail) feed(tail);
+        } finally {
+          await reader.cancel().catch(() => {});
+          reader.releaseLock();
         }
-        const tail = dec.decode();
-        if (tail) feed(tail);
       } catch (e) {
         if (runId !== runIdRef.current) return;
         say({ role: 'system', text: `Local assistant failed: ${(e as Error).message}. Check Ollama and server logs.` });
       }
+      if (runId !== runIdRef.current || abort.signal.aborted) return;
       if (!full && runId === runIdRef.current) {
         say({ role: 'system', text: 'No local model answered. Check Ollama.' });
       }

@@ -101,16 +101,20 @@ def chat(messages, tools=()):
                 "tool_calls": _calls(msg, _allowed(tools)) or None}
 
 
-def stream(messages, tools=()):
+def stream(messages, tools=(), *, check_cancelled=None):
+    check = check_cancelled or (lambda: None)
+    check()
     payload = _payload(messages, tools, True)
     with httpx.Client(trust_env=False, timeout=httpx.Timeout(300, connect=5)) as client:
         for attempt in range(2):
+            check()
             content, calls = [], []
             done = False
             exhausted = False
             with client.stream("POST", HOST + "/api/chat", json=payload) as response:
                 response.raise_for_status()
                 for line in response.iter_lines():
+                    check()
                     if not line.strip():
                         continue
                     data = json.loads(line)

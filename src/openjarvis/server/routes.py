@@ -684,6 +684,8 @@ def _handle_agent(
     *,
     trace_store=None,
     bus=None,
+    lumi_on_delta=None,
+    lumi_check_cancelled=None,
 ) -> ChatCompletionResponse:
     """Run through agent.
 
@@ -715,12 +717,17 @@ def _handle_agent(
         and req.messages and req.messages[-1].role == "user"
         and type(agent) is OrchestratorAgent
     ) else {}
+    if run_kwargs and lumi_on_delta is not None:
+        run_kwargs.update(lumi_on_delta=lumi_on_delta,
+                          lumi_check_cancelled=lumi_check_cancelled)
 
     # Override agent model for this request if the caller specified one.
     # Locked for the full override-run-restore cycle (#759): only the
     # override/restore lines racing wouldn't be enough, since agent.run()
     # itself reads self._model throughout the call.
     with _get_agent_model_lock(agent):
+        if lumi_check_cancelled is not None:
+            lumi_check_cancelled()
         original_model = agent._model
         if model:
             agent._model = model
@@ -782,7 +789,8 @@ async def _handle_agent_stream(
     """Run the configured agent and return its result as an SSE response.
 
     Agents own the tool-execution loop, which is synchronous today.  Run that
-    loop in a worker thread and stream its final answer once complete.  This
+    loop in a worker thread. Local interactive answer-only rounds can stream
+    native text deltas; tool-capable rounds retain their final-answer buffer. This
     keeps ``stream:true`` clients (including the desktop UI) on the same agent
     and configured toolkit as non-streaming requests instead of bypassing the
     agent and silently dropping server-side tools.
@@ -805,16 +813,38 @@ async def _handle_agent_stream(
         )
         yield f"data: {first_chunk.model_dump_json()}\n\n"
 
+        emitted = ""
         try:
-            response = await asyncio.to_thread(
-                _handle_agent,
-                agent,
-                model,
-                req,
-                complexity_info,
-                trace_store=trace_store,
-                bus=bus,
-            )
+            from openjarvis.agents.orchestrator import OrchestratorAgent
+            from openjarvis.lumi_local import MODEL
+            from openjarvis.lumi_streaming import worker_events
+
+            if (req.lumi_desktop_intent and not req.tools and model == MODEL
+                    and type(agent) is OrchestratorAgent and agent._mode == "function_calling"):
+                def work(emit, check):
+                    return _handle_agent(agent, model, req, complexity_info,
+                                         trace_store=trace_store, bus=bus,
+                                         lumi_on_delta=lambda text: emit("delta", text),
+                                         lumi_check_cancelled=check)
+
+                from contextlib import aclosing
+                async with aclosing(worker_events(work)) as events:
+                    async for kind, value in events:
+                        if kind == "delta":
+                            emitted += value
+                            chunk = ChatCompletionChunk(id=chunk_id, model=model,
+                                choices=[StreamChoice(delta=DeltaMessage(content=value))])
+                            yield f"data: {chunk.model_dump_json()}\n\n"
+                        else:
+                            response = value
+            else:
+                response = await asyncio.to_thread(
+                    _handle_agent, agent, model, req, complexity_info,
+                    trace_store=trace_store, bus=bus,
+                )
+            content = _response_content(response)
+            if emitted and not content.startswith(emitted):
+                raise RuntimeError("Streamed answer differs from final answer")
         except Exception as exc:
             logging.getLogger("openjarvis.server").error(
                 "Agent stream error: %s",
@@ -837,12 +867,12 @@ async def _handle_agent_stream(
             yield "data: [DONE]\n\n"
             return
 
-        content = _response_content(response)
-        if content:
+        remainder = content[len(emitted):]
+        if remainder:
             content_chunk = ChatCompletionChunk(
                 id=chunk_id,
                 model=model,
-                choices=[StreamChoice(delta=DeltaMessage(content=content))],
+                choices=[StreamChoice(delta=DeltaMessage(content=remainder))],
             )
             yield f"data: {content_chunk.model_dump_json()}\n\n"
 

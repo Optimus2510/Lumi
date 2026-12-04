@@ -296,28 +296,36 @@ def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
     return lumi_ollama.chat(messages, _tools() if tools else ())
 
 
-def _chat_stream(messages: list[dict[str, Any]]):
+def _chat_stream(messages: list[dict[str, Any]], *, check_cancelled=None):
+    check = check_cancelled or (lambda: None)
+    check()
+    opts = {"check_cancelled": check} if check_cancelled is not None else {}
     catalogue = _tools()
     selection = select_tools(messages, catalogue)
     if not selection.requires_tool:
-        return (yield from lumi_ollama.stream(messages, selection.tools))
+        return (yield from lumi_ollama.stream(messages, selection.tools, **opts))
 
     # Do not publish a narrowed tool-dependent answer before knowing that it
     # actually invoked a tool. Retry with the full catalogue only if there was
     # no tool call and nothing has been executed or displayed.
-    gen = lumi_ollama.stream(messages, selection.tools)
+    gen = lumi_ollama.stream(messages, selection.tools, **opts)
     buffered = []
     while True:
         try:
+            check()
             buffered.append(next(gen))
         except StopIteration as stop:
             msg = stop.value or {}
             break
+        except BaseException:
+            gen.close()
+            raise
     calls = msg.get("tool_calls") or []
     validate_calls(calls, selection)
     if not calls:
+        check()
         logger.info("Lumi tool selection: full catalogue retry (no tool call)")
-        return (yield from lumi_ollama.stream(messages, catalogue))
+        return (yield from lumi_ollama.stream(messages, catalogue, **opts))
     yield from buffered
     return msg
 
@@ -452,7 +460,6 @@ def _approved(conv: str, draft: dict[str, Any], last: str) -> str | None:
     return None  # anything else: the draft is dropped and the message handled normally
 
 
-_TEXT_CALL_START = re.compile(r"<(tool_call|function=)")
 
 # -- instant commands ----------------------------------------------------------
 def _instant(conv: str, said: str) -> str | None:
@@ -478,8 +485,12 @@ def _instant(conv: str, said: str) -> str | None:
     return _FINAL.pop(conv, result)
 
 
-def reply_stream(conv: str, messages: list[dict[str, Any]]):
+def reply_stream(conv: str, messages: list[dict[str, Any]], *, check_cancelled=None):
     """Answer the conversation, yielding text as it is generated."""
+    from openjarvis.lumi_streaming import VisibleText
+
+    check = check_cancelled or (lambda: None)
+    check()
     last = next((m.get("content") or "" for m in reversed(messages) if m.get("role") == "user"), "")
     draft = _DRAFTS.pop(conv, None)
     if draft is not None:
@@ -503,35 +514,36 @@ def reply_stream(conv: str, messages: list[dict[str, Any]]):
     convo = [guard, *messages]
     nudged = shown = False
     for _ in range(12):  # bounded tool rounds (the model often does one click per round)
-        gen = _chat_stream(convo)
-        buf, live, muted = "", False, False
-        while True:
-            try:
-                delta = next(gen)
-            except StopIteration as stop:
-                msg = stop.value or {}
-                break
-            if muted:
-                continue
-            if live:
-                if _TEXT_CALL_START.search(delta):  # a text tool call started mid-answer: hide it
-                    muted = True
-                    continue
-                yield delta
-                continue
-            buf += delta
-            # Hold a round that starts with "<": it is a tool call written as text.
-            if buf.strip() and not buf.lstrip().startswith("<") and len(buf.strip()) >= 3:
-                live = True
-                yield (" " if shown else "") + buf.lstrip()
-                shown = True
+        check()
+        gen = (_chat_stream(convo, check_cancelled=check) if check_cancelled is not None
+               else _chat_stream(convo))
+        visible = VisibleText()
+        round_text = ""
+        try:
+            while True:
+                check()
+                try:
+                    delta = next(gen)
+                    final = False
+                except StopIteration as stop:
+                    msg = stop.value or {}
+                    delta, final = "", True
+                text = visible.feed(delta, final=final)
+                if not round_text:
+                    text = text.lstrip()
+                if text:
+                    yield ((" " if shown else "") if not round_text else "") + text
+                    shown = True
+                    round_text += text
+                if final:
+                    break
+        finally:
+            gen.close()
+        check()
         content = msg.get("content") or ""
         calls = msg.get("tool_calls") or []
         if not calls:
-            text = content.strip()
-            if not live and text and not text.startswith("<"):
-                yield (" " if shown else "") + text
-                shown = True
+            text = round_text.strip()
             # The model sometimes only *announces* an action ("Let me open it")
             # and stops. Tell it once to actually do it.
             if not nudged and re.search(r"\b(let me|i'?ll|i will|i'?m going to|i am going to)\b", text, re.I):
@@ -542,6 +554,7 @@ def reply_stream(conv: str, messages: list[dict[str, Any]]):
             return
         convo.append({"role": "assistant", "content": content if msg.get("tool_calls") else "", "tool_calls": calls})
         for call in calls:
+            check()
             fn = call.get("function", {})
             try:
                 args = json.loads(fn.get("arguments") or "{}")
@@ -549,6 +562,7 @@ def reply_stream(conv: str, messages: list[dict[str, Any]]):
                 raise ValueError("Invalid tool arguments; no action executed")
             if not isinstance(args, dict):
                 raise ValueError("Invalid tool arguments; no action executed")
+            check()
             result = _run_tool(conv, fn.get("name", ""), args, last)
             logger.warning("jarvis tool %s %s -> %s", fn.get("name"), json.dumps(args)[:200], result[:160].replace("\n", " "))
             convo.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": result})
@@ -562,6 +576,7 @@ def reply_stream(conv: str, messages: list[dict[str, Any]]):
         if conv in _FINAL:
             yield (" " if shown else "") + _FINAL.pop(conv)
             return
+    check()
     msg = _chat(convo, tools=False)
     # Out of rounds: never show raw "<tool_call>" text to the user.
     text = re.sub(r"<tool_call>.*?(</tool_call>|$)", "", msg.get("content") or "", flags=re.S).strip()
@@ -636,9 +651,23 @@ def jarvis_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
     """Plain-text stream of the answer, so speech can start on the first sentence."""
     _check(request, json_body=True)
 
-    def body():
+    from contextlib import aclosing
+    from openjarvis.lumi_streaming import worker_events
+
+    def work(emit, check):
+        gen = reply_stream(req.conversation_id, req.messages, check_cancelled=check)
         try:
-            yield from reply_stream(req.conversation_id, req.messages)
+            for delta in gen:
+                emit("delta", delta)
+        finally:
+            gen.close()
+
+    async def body():
+        try:
+            async with aclosing(worker_events(work)) as events:
+                async for kind, value in events:
+                    if kind == "delta":
+                        yield value
         except Exception as exc:
             logger.warning("Jarvis stream failed: %s", exc)
             yield " Local assistant request failed. Check Ollama and the server log."
